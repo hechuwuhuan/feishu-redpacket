@@ -95,7 +95,7 @@ class RedPacketAccessibilityService : AccessibilityService() {
 
     private fun hasText(node: AccessibilityNodeInfo?, regex: String): Boolean {
         val r = Regex(regex)
-        return findNode(node, { r.containsMatchIn(textOf(it)) }) != null
+        return findNode(node, predicate = { r.containsMatchIn(textOf(it)) }) != null
     }
 
     private fun textOf(n: AccessibilityNodeInfo): String {
