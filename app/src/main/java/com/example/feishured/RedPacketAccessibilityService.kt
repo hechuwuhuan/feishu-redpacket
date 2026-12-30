@@ -23,6 +23,7 @@ class RedPacketAccessibilityService : AccessibilityService() {
     private var state = State.IDLE
     private var lastActionAt = 0L
     private var lastDumpAt = 0L
+    private var lastDiagAt = 0L
     private var resetTask: Runnable? = null
     /** 已经尝试过的卡片指纹 → 时间，避免反复点同一张（含已领完） */
     private val tried = HashMap<String, Long>()
@@ -57,15 +58,6 @@ class RedPacketAccessibilityService : AccessibilityService() {
             roots.forEachIndexed { idx, r -> dumpClickable(r, idx) }
         }
 
-        // 记录已领完/已领取卡片指纹（含子树文本），避免反复点
-        roots.forEach { r ->
-            findNode(r) { isClaimedCard(it) }?.let {
-                val fp = fingerprint(it)
-                markTried(fp)
-                markTried(fpOfSubtree(it))
-            }
-        }
-
         // 通知只作为加速信号，不作为硬门槛：停在飞书界面也能扫到真实红包卡片
         when (state) {
             State.IDLE -> {
@@ -75,6 +67,7 @@ class RedPacketAccessibilityService : AccessibilityService() {
                         ?.let { clickableParent(it) }
                         ?.takeIf { !subtreeClaimed(it) && !alreadyTried(it) }
                 }
+                if (hit == null) diagCandidates(roots)
                 if (hit != null) {
                     val fp = fingerprint(hit)
                     RPLog.d(this, "发现未领取红包气泡: ${textOf(hit)} bounds=${boundsOf(hit)} fp=$fp")
@@ -200,8 +193,7 @@ class RedPacketAccessibilityService : AccessibilityService() {
     private val BUBBLE_WISH = Regex("恭喜发财|步步高升|大吉大利|恭喜发财，步步高升")
     private val BUBBLE_EXCLUDE = Regex(
         "已领完|已领取|领取了|手慢了|已过期|看看大家的手气|来自[:：]|" +
-                "发红包|红包规则|红包设置|红包封面|红包记录|红包助手|领取记录|" +
-                "你发出|我发出|自己发出"
+                "发红包|红包规则|红包设置|红包封面|红包记录|红包助手|领取记录"
     )
 
     private fun isRedPacketBubble(n: AccessibilityNodeInfo): Boolean {
@@ -268,31 +260,50 @@ class RedPacketAccessibilityService : AccessibilityService() {
     }
 
     /**
-     * 卡片指纹：祝福语+类型+顶部坐标分桶（40px）。
-     * 同祝福语多张卡能靠位置区分；同一张卡滚动后落入相邻桶也靠时间窗（24h）兜底。
+     * 卡片指纹：祝福语+类型+精确坐标（left,top,width,height）。
+     * 同祝福语多张卡靠位置区分；去重窗口 90 秒，同一张卡短时间内不重复点即可，
+     * 避免 24h 长窗口把新发的同祝福语红包误挡。
      */
     private fun fingerprint(n: AccessibilityNodeInfo): String {
         val r = boundsOf(n)
         val t = subtreeText(n).trim()
         val wish = BUBBLE_WISH.find(t)?.value ?: ""
         val kind = Regex("拼手气红包|普通红包").find(t)?.value ?: ""
-        return "$wish|$kind@${r.top / 40}"
+        return "$wish|$kind@${r.left},${r.top},${r.width()},${r.height()}"
     }
-
-    /** 子树指纹：即使选中的是父容器也能和子节点指纹对上 */
-    private fun fpOfSubtree(n: AccessibilityNodeInfo): String = fingerprint(n)
 
     private fun alreadyTried(n: AccessibilityNodeInfo): Boolean {
         val t = tried[fingerprint(n)] ?: return false
-        return System.currentTimeMillis() - t < 24 * 60 * 60 * 1000L
+        return System.currentTimeMillis() - t < 90_000L
     }
 
     private fun markTried(fp: String) {
         tried[fp] = System.currentTimeMillis()
         if (tried.size > 200) {
-            val cut = System.currentTimeMillis() - 24 * 60 * 60 * 1000L
+            val cut = System.currentTimeMillis() - 90_000L
             tried.entries.removeIf { it.value < cut }
         }
+    }
+
+    /** 未命中时的诊断：列出界面上所有含「红包/拼手气/祝福语」的节点及子树文本 */
+    private fun diagCandidates(roots: List<AccessibilityNodeInfo>) {
+        val now = System.currentTimeMillis()
+        if (now - lastDiagAt < 3000) return
+        lastDiagAt = now
+        val hits = ArrayList<String>()
+        fun walk(n: AccessibilityNodeInfo?, d: Int = 0) {
+            if (n == null || d > 18 || hits.size >= 8) return
+            val t = textOf(n).trim()
+            if (t.isNotEmpty() && (t.contains("红包") || t.contains("拼手气") ||
+                    t.contains("恭喜发财") || t.contains("步步高升"))) {
+                val claimed = subtreeClaimed(n)
+                val triedFlag = alreadyTried(n)
+                hits.add("text=$t claimed=$claimed tried=$triedFlag clickable=${n.isClickable} bounds=${boundsOf(n)}")
+            }
+            for (i in 0 until n.childCount) walk(n.getChild(i), d + 1)
+        }
+        roots.forEach { walk(it) }
+        if (hits.isNotEmpty()) RPLog.d(this, "[DIAG] 未命中候选: ${hits.joinToString(" | ")}")
     }
 
     /** 从匹配节点向上找最近的可点击父容器 */
