@@ -80,18 +80,14 @@ class RedPacketAccessibilityService : AccessibilityService() {
                 } else if (hasText(root, "已领完|已被领完|手慢了|过期")) {
                     RPLog.d(this, "红包已被领完/过期")
                     reset()
-                } else {
-                    // 飞书「开」是圆形自绘按钮，节点上常常没有文字；
-                    // 按红包详情弹窗的屏幕位置兜底点击（屏幕中心偏下）
-                    val p = displaySize()
-                    val x = p.x * 0.5f
-                    val y = p.y * 0.62f
-                    RPLog.d(this, "未找到文字领取按钮，尝试坐标点击开按钮 ($x,$y)")
-                    if (tapAt(x, y)) {
-                        state = State.PACKET_OPENED
-                        lastActionAt = System.currentTimeMillis()
-                        scheduleReset(3500)
-                    }
+                } else if (hasText(root, "看看大家的手气|来自[:：]|恭喜发财|步步高升")) {
+                    // 红包详情弹窗已弹出：飞书「開」是纯自绘圆按钮，节点无文字。
+                    // 按截图量出的比例（屏高约 65%）连点几个候选坐标，兼容不同状态栏/导航条高度。
+                    RPLog.d(this, "已进入红包详情弹窗，坐标连点「開」按钮")
+                    tapOpenButtonSequence()
+                    state = State.PACKET_OPENED
+                    lastActionAt = System.currentTimeMillis()
+                    scheduleReset(4000)
                 }
             }
             State.PACKET_OPENED -> {
@@ -166,6 +162,19 @@ class RedPacketAccessibilityService : AccessibilityService() {
         val t = textOf(n).trim()
         return n.isClickable && t.length <= 12 &&
                 Regex("领取|拆开|拆红包|抢红包|打开红包|^\\s*开\\s*$").containsMatchIn(t)
+    }
+
+    /** 按截图比例连点红包详情弹窗中央的圆形「開」按钮 */
+    private fun tapOpenButtonSequence() {
+        val p = displaySize()
+        val x = p.x * 0.5f
+        val ratios = floatArrayOf(0.65f, 0.66f, 0.64f, 0.67f)
+        ratios.forEachIndexed { idx, r ->
+            handler.postDelayed({
+                RPLog.d(this, "坐标点「開」#${idx + 1} (${x.toInt()},${(p.y * r).toInt()})")
+                tapAt(x, p.y * r)
+            }, idx * 260L)
+        }
     }
 
     /** 屏幕尺寸（兼容刘海屏/全面屏） */
