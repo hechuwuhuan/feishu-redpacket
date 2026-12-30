@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">飞书红包助手</string>
+    <string name="accessibility_desc">自动识别飞书红包并点击领取（仅监听飞书）</string>
+</resources>
