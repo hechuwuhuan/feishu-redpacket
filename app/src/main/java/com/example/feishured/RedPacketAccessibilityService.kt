@@ -2,13 +2,13 @@ package com.example.feishured
 
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.AccessibilityServiceInfo
+import android.accessibilityservice.GestureDescription
 import android.graphics.Path
 import android.graphics.Rect
 import android.os.Handler
 import android.os.Looper
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
-import android.view.accessibility.GestureDescription
 
 /**
  * 飞书红包自动领取：
@@ -26,18 +26,18 @@ class RedPacketAccessibilityService : AccessibilityService() {
     private enum class State { IDLE, CHAT_OPENED, PACKET_OPENED }
 
     override fun onServiceConnected() {
-        serviceInfo = AccessibilityServiceInfo().apply {
-            eventTypes = AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED or
-                    AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED or
-                    AccessibilityEvent.TYPE_NOTIFICATION_STATE_CHANGED
-            feedbackType = AccessibilityServiceInfo.FEEDBACK_GENERIC
-            flags = AccessibilityServiceInfo.FLAG_INCLUDE_NOT_IMPORTANT_VIEWS or
-                    AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS
-            packageNames = arrayOf("com.ss.android.lark", "com.lark.desktop")
-            canPerformGestures = true
-            notificationTimeout = 80
-        }
-        RPLog.d(this, "无障碍服务已启动")
+        // 在 XML 配置的基础上增量修改，保留 canPerformGestures 等能力声明
+        val s: AccessibilityServiceInfo = serviceInfo
+        s.eventTypes = AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED or
+                AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED or
+                AccessibilityEvent.TYPE_NOTIFICATION_STATE_CHANGED
+        s.feedbackType = AccessibilityServiceInfo.FEEDBACK_GENERIC
+        s.flags = s.flags or AccessibilityServiceInfo.FLAG_INCLUDE_NOT_IMPORTANT_VIEWS or
+                AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS
+        s.packageNames = arrayOf("com.ss.android.lark", "com.lark.desktop")
+        s.notificationTimeout = 80
+        serviceInfo = s
+        RPLog.d(this, "无障碍服务已启动, canPerformGestures=${(s.capabilities and AccessibilityServiceInfo.CAPABILITY_CAN_PERFORM_GESTURES) != 0}")
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent) {
@@ -157,7 +157,8 @@ class RedPacketAccessibilityService : AccessibilityService() {
     /** 模拟真实手指点击节点中心——飞书自绘卡片必须走手势，ACTION_CLICK 常常无效 */
     private fun click(n: AccessibilityNodeInfo): Boolean {
         val r = Rect()
-        if (n.getBoundsInScreen(r) && r.width() > 0 && r.height() > 0) {
+        n.getBoundsInScreen(r)
+        if (r.width() > 0 && r.height() > 0) {
             val cx = r.centerX().toFloat()
             val cy = r.centerY().toFloat()
             val path = Path().apply { moveTo(cx, cy) }
