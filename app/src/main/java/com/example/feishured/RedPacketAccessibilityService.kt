@@ -4,6 +4,7 @@ import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.AccessibilityServiceInfo
 import android.accessibilityservice.GestureDescription
 import android.graphics.Path
+import android.graphics.Point
 import android.graphics.Rect
 import android.os.Handler
 import android.os.Looper
@@ -78,6 +79,18 @@ class RedPacketAccessibilityService : AccessibilityService() {
                 } else if (hasText(root, "已领完|已被领完|手慢了|过期")) {
                     RPLog.d(this, "红包已被领完/过期")
                     reset()
+                } else {
+                    // 飞书「开」是圆形自绘按钮，节点上常常没有文字；
+                    // 按红包详情弹窗的屏幕位置兜底点击（屏幕中心偏下）
+                    val p = displaySize()
+                    val x = p.x * 0.5f
+                    val y = p.y * 0.62f
+                    RPLog.d(this, "未找到文字领取按钮，尝试坐标点击开按钮 ($x,$y)")
+                    if (tapAt(x, y)) {
+                        state = State.PACKET_OPENED
+                        lastActionAt = System.currentTimeMillis()
+                        scheduleReset(3500)
+                    }
                 }
             }
             State.PACKET_OPENED -> {
@@ -154,6 +167,37 @@ class RedPacketAccessibilityService : AccessibilityService() {
                 Regex("领取|拆开|拆红包|抢红包|打开红包|^\\s*开\\s*$").containsMatchIn(t)
     }
 
+    /** 屏幕尺寸（兼容刘海屏/全面屏） */
+    private fun displaySize(): Point {
+        val p = Point()
+        @Suppress("DEPRECATION")
+        windowManager.defaultDisplay.getSize(p)
+        if (p.x <= 0 || p.y <= 0) {
+            val m = resources.displayMetrics
+            p.x = m.widthPixels
+            p.y = m.heightPixels
+        }
+        return p
+    }
+
+    /** 在指定屏幕坐标模拟一次真实手指点击 */
+    private fun tapAt(x: Float, y: Float): Boolean {
+        val path = Path().apply { moveTo(x, y) }
+        val gesture = GestureDescription.Builder()
+            .addStroke(GestureDescription.StrokeDescription(path, 0, 90))
+            .build()
+        val ok = dispatchGesture(gesture, object : GestureResultCallback() {
+            override fun onCompleted(g: GestureDescription?) {
+                RPLog.d(this@RedPacketAccessibilityService, "手势点击完成 ($x,$y)")
+            }
+            override fun onCancelled(g: GestureDescription?) {
+                RPLog.d(this@RedPacketAccessibilityService, "手势点击被取消 ($x,$y)")
+            }
+        }, handler)
+        if (ok) RPLog.d(this, "已发送手势点击 ($x,$y)") else RPLog.d(this, "手势派发失败 ($x,$y)")
+        return ok
+    }
+
     /** 模拟真实手指点击节点中心——飞书自绘卡片必须走手势，ACTION_CLICK 常常无效 */
     private fun click(n: AccessibilityNodeInfo): Boolean {
         val r = Rect()
@@ -161,20 +205,8 @@ class RedPacketAccessibilityService : AccessibilityService() {
         if (r.width() > 0 && r.height() > 0) {
             val cx = r.centerX().toFloat()
             val cy = r.centerY().toFloat()
-            val path = Path().apply { moveTo(cx, cy) }
-            val gesture = GestureDescription.Builder()
-                .addStroke(GestureDescription.StrokeDescription(path, 0, 90))
-                .build()
-            val ok = dispatchGesture(gesture, object : GestureResultCallback() {
-                override fun onCompleted(g: GestureDescription?) {
-                    RPLog.d(this@RedPacketAccessibilityService, "手势点击完成 ($cx,$cy)")
-                }
-                override fun onCancelled(g: GestureDescription?) {
-                    RPLog.d(this@RedPacketAccessibilityService, "手势点击被取消 ($cx,$cy)")
-                }
-            }, handler)
-            if (ok) {
-                RPLog.d(this, "已发送手势点击 ($cx,$cy) bounds=$r")
+            if (tapAt(cx, cy)) {
+                RPLog.d(this, "节点手势点击 bounds=$r")
                 return true
             }
             RPLog.d(this, "手势失败，回退 ACTION_CLICK")
