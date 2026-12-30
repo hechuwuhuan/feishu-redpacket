@@ -23,6 +23,8 @@ class RedPacketAccessibilityService : AccessibilityService() {
     private var lastActionAt = 0L
     private var lastDumpAt = 0L
     private var resetTask: Runnable? = null
+    /** 已经尝试过的卡片指纹 → 时间，避免反复点同一张（含已领完） */
+    private val tried = HashMap<String, Long>()
 
     private enum class State { IDLE, CHAT_OPENED, PACKET_OPENED }
 
@@ -54,23 +56,21 @@ class RedPacketAccessibilityService : AccessibilityService() {
             roots.forEachIndexed { idx, r -> dumpClickable(r, idx) }
         }
 
-        // 武装窗口过期：彻底复位，避免误点历史（已领完）红包
-        if (!RPState.isArmed()) {
-            if (state != State.IDLE) {
-                RPLog.d(this, "武装窗口结束，复位（不再操作历史红包）")
-                reset()
-            }
-            return
+        // 记录已领完/已领取卡片指纹，避免日后被当新包重复扫描
+        roots.forEach { r ->
+            findNode(r) { isClaimedCard(it) }?.let { markTried(fingerprint(it)) }
         }
 
+        // 不再要求必须有通知：停在飞书界面时直接扫未领取红包卡片
         when (state) {
             State.IDLE -> {
-                // 只在收到新通知后，找会话里未领取的红包气泡
                 val hit = roots.firstNotNullOfOrNull { r ->
-                    findNode(r) { isRedPacketBubble(it) }?.let { clickableParent(it) }
+                    findNode(r) { isRedPacketBubble(it) && !alreadyTried(it) }?.let { clickableParent(it) }
                 }
                 if (hit != null) {
-                    RPLog.d(this, "发现新红包气泡: ${textOf(hit)} bounds=${boundsOf(hit)}")
+                    val fp = fingerprint(hit)
+                    RPLog.d(this, "发现未领取红包气泡: ${textOf(hit)} bounds=${boundsOf(hit)} fp=$fp")
+                    markTried(fp)
                     if (click(hit)) {
                         state = State.CHAT_OPENED
                         lastActionAt = System.currentTimeMillis()
@@ -93,7 +93,6 @@ class RedPacketAccessibilityService : AccessibilityService() {
                 // 如果界面出现「已领完/手慢了」，结束本轮
                 if (roots.any { hasText(it, "已领完|已被领完|手慢了|已过期") }) {
                     RPLog.d(this, "红包已被领完/过期")
-                    RPState.disarm()
                     reset()
                     return
                 }
@@ -112,7 +111,6 @@ class RedPacketAccessibilityService : AccessibilityService() {
             State.PACKET_OPENED -> {
                 if (roots.any { hasText(it, "已领取|领取成功|恭喜|已存入|钱包|手气") }) {
                     RPLog.d(this, "领取成功/已查看结果")
-                    RPState.disarm()
                     reset()
                 }
             }
@@ -189,6 +187,32 @@ class RedPacketAccessibilityService : AccessibilityService() {
     private fun isRedPacketBubble(n: AccessibilityNodeInfo): Boolean {
         val t = textOf(n)
         return BUBBLE_HIT.containsMatchIn(t) && !BUBBLE_EXCLUDE.containsMatchIn(t)
+    }
+
+    /** 已领完的卡片：记录指纹防止将来被误判为新包 */
+    private fun isClaimedCard(n: AccessibilityNodeInfo): Boolean {
+        val t = textOf(n)
+        return Regex("已领完|已领取|领取了|手慢了|已过期").containsMatchIn(t) &&
+                Regex("红包|拼手气|恭喜发财|步步高升|大吉大利").containsMatchIn(t)
+    }
+
+    /** 卡片指纹：文本 + 大致坐标（同一张卡片滚动后坐标变化，但文本固定） */
+    private fun fingerprint(n: AccessibilityNodeInfo): String {
+        val r = boundsOf(n)
+        return "${textOf(n).trim().take(80)}@${r.left / 40},${r.top / 40}"
+    }
+
+    private fun alreadyTried(n: AccessibilityNodeInfo): Boolean {
+        val t = tried[fingerprint(n)] ?: return false
+        return System.currentTimeMillis() - t < 24 * 60 * 60 * 1000L
+    }
+
+    private fun markTried(fp: String) {
+        tried[fp] = System.currentTimeMillis()
+        if (tried.size > 200) {
+            val cut = System.currentTimeMillis() - 24 * 60 * 60 * 1000L
+            tried.entries.removeIf { it.value < cut }
+        }
     }
 
     /** 从匹配节点向上找最近的可点击父容器 */
