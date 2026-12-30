@@ -57,21 +57,33 @@ class RedPacketAccessibilityService : AccessibilityService() {
             roots.forEachIndexed { idx, r -> dumpClickable(r, idx) }
         }
 
-        // 记录已领完/已领取卡片指纹，避免日后被当新包重复扫描
+        // 记录已领完/已领取卡片指纹（含子树文本），避免反复点
         roots.forEach { r ->
-            findNode(r) { isClaimedCard(it) }?.let { markTried(fingerprint(it)) }
+            findNode(r) { isClaimedCard(it) }?.let {
+                val fp = fingerprint(it)
+                markTried(fp)
+                markTried(fpOfSubtree(it))
+            }
         }
 
         // 通知只作为加速信号，不作为硬门槛：停在飞书界面也能扫到真实红包卡片
         when (state) {
             State.IDLE -> {
+                // 界面全局出现「红包已领完 / 你领取了自己的红包 / 你领取了...」时，不点任何卡片
+                if (roots.any { hasText(it, "红包已领完|你领取了自己的红包|你领取了|已被领完|手慢了") }) {
+                    RPLog.d(this, "当前界面含已领取提示，跳过扫描")
+                    return
+                }
                 val hit = roots.firstNotNullOfOrNull { r ->
-                    findNode(r) { isRedPacketBubble(it) && !alreadyTried(it) }?.let { clickableParent(it) }
+                    findNode(r) { isRedPacketBubble(it) && !alreadyTried(it) && !subtreeClaimed(it) }
+                        ?.let { clickableParent(it) }
+                        ?.takeIf { !subtreeClaimed(it) && !alreadyTried(it) && !alreadyTriedSubtree(it) }
                 }
                 if (hit != null) {
                     val fp = fingerprint(hit)
                     RPLog.d(this, "发现未领取红包气泡: ${textOf(hit)} bounds=${boundsOf(hit)} fp=$fp")
                     markTried(fp)
+                    markTried(fpOfSubtree(hit))
                     if (click(hit)) {
                         state = State.CHAT_OPENED
                         lastActionAt = System.currentTimeMillis()
@@ -91,9 +103,9 @@ class RedPacketAccessibilityService : AccessibilityService() {
                     }
                     return
                 }
-                // 如果界面出现「已领完/手慢了」，结束本轮
-                if (roots.any { hasText(it, "已领完|已被领完|手慢了|已过期") }) {
-                    RPLog.d(this, "红包已被领完/过期")
+                // 如果界面出现「红包已领完/已领取/你领取了自己的红包」，结束本轮并登记指纹
+                if (roots.any { subtreeClaimed(it) }) {
+                    RPLog.d(this, "红包已被领完/过期，停止本轮")
                     reset()
                     return
                 }
@@ -103,6 +115,10 @@ class RedPacketAccessibilityService : AccessibilityService() {
                     val rb = boundsOf(big)
                     RPLog.d(this, "点击弹窗自绘区域 bounds=$rb")
                     if (click(big)) {
+                        // 记录当前界面祝福语指纹，防止领完返回会话后再次点同一张卡
+                        roots.forEach { r ->
+                            findNode(r) { BUBBLE_WISH.containsMatchIn(textOf(it)) }?.let { markTried(fingerprint(it)) }
+                        }
                         state = State.PACKET_OPENED
                         lastActionAt = System.currentTimeMillis()
                         scheduleReset(4000)
@@ -221,17 +237,39 @@ class RedPacketAccessibilityService : AccessibilityService() {
     }
 
     /** 已领完的卡片：记录指纹防止将来被误判为新包 */
+    private val CLAIMED = Regex("红包已领完|已领完|已领取|领取了|已被领完|手慢了|已过期")
+    private val RED_PACKET_TEXT = Regex("红包|拼手气|恭喜发财|步步高升|大吉大利")
+
     private fun isClaimedCard(n: AccessibilityNodeInfo): Boolean {
-        val t = textOf(n)
-        return Regex("已领完|已领取|领取了|手慢了|已过期").containsMatchIn(t) &&
-                Regex("红包|拼手气|恭喜发财|步步高升|大吉大利").containsMatchIn(t)
+        val t = subtreeText(n)
+        return CLAIMED.containsMatchIn(t) && RED_PACKET_TEXT.containsMatchIn(t)
     }
 
-    /** 卡片指纹：文本 + 大致坐标（同一张卡片滚动后坐标变化，但文本固定） */
-    private fun fingerprint(n: AccessibilityNodeInfo): String {
-        val r = boundsOf(n)
-        return "${textOf(n).trim().take(80)}@${r.left / 40},${r.top / 40}"
+    /** 子树任意位置含「已领完/已领取」 → 这张卡片已经处理过 */
+    private fun subtreeClaimed(n: AccessibilityNodeInfo?): Boolean {
+        return n != null && CLAIMED.containsMatchIn(subtreeText(n))
     }
+
+    /** 收集节点及所有子孙文本（父容器往往不带「已领完」，状态在子节点里） */
+    private fun subtreeText(n: AccessibilityNodeInfo?, depth: Int = 0): String {
+        if (n == null || depth > 20) return ""
+        val sb = StringBuilder(textOf(n)).append(' ')
+        for (i in 0 until n.childCount) sb.append(subtreeText(n.getChild(i), depth + 1))
+        return sb.toString()
+    }
+
+    /** 卡片指纹：纯文本（滚动/布局微变不会改变），用祝福语+角标做唯一标识 */
+    private fun fingerprint(n: AccessibilityNodeInfo): String {
+        val t = subtreeText(n).trim()
+        val wish = BUBBLE_WISH.find(t)?.value ?: ""
+        val kind = Regex("拼手气红包|普通红包").find(t)?.value ?: ""
+        return "$wish|$kind"
+    }
+
+    /** 子树指纹：即使选中的是父容器也能和子节点指纹对上 */
+    private fun fpOfSubtree(n: AccessibilityNodeInfo): String = fingerprint(n)
+
+    private fun alreadyTriedSubtree(n: AccessibilityNodeInfo): Boolean = alreadyTried(n)
 
     private fun alreadyTried(n: AccessibilityNodeInfo): Boolean {
         val t = tried[fingerprint(n)] ?: return false
