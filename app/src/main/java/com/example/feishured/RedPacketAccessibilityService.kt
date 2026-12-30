@@ -62,20 +62,11 @@ class RedPacketAccessibilityService : AccessibilityService() {
             findNode(r) { isClaimedCard(it) }?.let { markTried(fingerprint(it)) }
         }
 
-        // 必须有新红包通知才行动；避免刚建的空群/含「红包」字样的普通文本被乱点
-        if (!RPState.isArmed(8000)) {
-            if (state != State.IDLE) {
-                RPLog.d(this, "无新红包通知，复位（不扫描普通界面）")
-                reset()
-            }
-            return
-        }
-
+        // 通知只作为加速信号，不作为硬门槛：停在飞书界面也能扫到真实红包卡片
         when (state) {
             State.IDLE -> {
                 val hit = roots.firstNotNullOfOrNull { r ->
                     findNode(r) { isRedPacketBubble(it) && !alreadyTried(it) }?.let { clickableParent(it) }
-                        ?.takeIf { isCardShape(it) }
                 }
                 if (hit != null) {
                     val fp = fingerprint(hit)
@@ -190,18 +181,23 @@ class RedPacketAccessibilityService : AccessibilityService() {
         val r = Rect(); n.getBoundsInScreen(r); return r
     }
 
-    /** 未领取红包气泡：必须是红包卡片文案，排除菜单/规则/功能词与已领状态 */
-    private val BUBBLE_HIT = Regex("拼手气红包|普通红包|恭喜发财|步步高升|大吉大利|领红包|拆红包|红包已到账|红包")
+    /**
+     * 真实红包卡片判据（对照截图：主文案「恭喜发财，步步高升」+ 角标「拼手气红包」+ 圆「開」）
+     * 命中「拼手气红包/普通红包」或「祝福语 + 红包」双特征，避免空群里单个「红包」字样误触
+     */
+    private val BUBBLE_HIT = Regex("拼手气红包|普通红包|红包")
+    private val BUBBLE_WISH = Regex("恭喜发财|步步高升|大吉大利|恭喜发财，步步高升")
     private val BUBBLE_EXCLUDE = Regex(
-        "已领完|已领取|领取了|手慢了|已过期|统计|记录|看看大家的手气|来自[:：]|" +
-                "发红包|红包规则|红包设置|红包封面|红包记录|群红包|红包助手|" +
-                "设置|消息|聊天|搜索|新建|创建|加号|更多|菜单|群聊|会话|通知|" +
-                "恭喜发财，步步高升的红包已|你发出|我发出|自己发出"
+        "已领完|已领取|领取了|手慢了|已过期|看看大家的手气|来自[:：]|" +
+                "发红包|红包规则|红包设置|红包封面|红包记录|红包助手|领取记录|" +
+                "你发出|我发出|自己发出"
     )
 
     private fun isRedPacketBubble(n: AccessibilityNodeInfo): Boolean {
         val t = textOf(n).trim()
-        return BUBBLE_HIT.containsMatchIn(t) && !BUBBLE_EXCLUDE.containsMatchIn(t)
+        if (BUBBLE_EXCLUDE.containsMatchIn(t)) return false
+        return Regex("拼手气红包|普通红包").containsMatchIn(t) ||
+                (BUBBLE_HIT.containsMatchIn(t) && BUBBLE_WISH.containsMatchIn(t))
     }
 
     /** 红包卡片外形：占屏宽 55% 以上、高度 80~300px 的横向卡片，排除小按钮/单行文本 */
