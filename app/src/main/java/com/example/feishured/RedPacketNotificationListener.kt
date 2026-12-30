@@ -10,9 +10,9 @@ class RedPacketNotificationListener : NotificationListenerService() {
 
     companion object {
         const val FEISHU = "com.ss.android.lark"
-        // 命中红包/常见祝福语；只排除「自己发出」和「已领取」噪声
+        // 命中红包/常见祝福语；允许自己发的红包，只排除已领取/已领完噪声
         private val HIT = Regex("红包|拼手气|恭喜发财|步步高升|大吉大利|领取")
-        private val EXCLUDE = Regex("^\\s*(你|我|自己)(发|发出)|已领取|领取了|已领完|抢到了")
+        private val EXCLUDE = Regex("已领取|领取了|已领完|抢到了|你已领取")
     }
 
     override fun onNotificationPosted(sbn: StatusBarNotification) {
