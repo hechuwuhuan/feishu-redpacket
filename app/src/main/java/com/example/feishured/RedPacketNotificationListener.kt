@@ -30,6 +30,7 @@ class RedPacketNotificationListener : NotificationListenerService() {
             return
         }
         RPLog.d(this, "捕获红包通知: $text")
+        RPState.arm(text)
 
         // 直接点击通知的 contentIntent（精准进入对应会话）
         val pi = n.contentIntent
