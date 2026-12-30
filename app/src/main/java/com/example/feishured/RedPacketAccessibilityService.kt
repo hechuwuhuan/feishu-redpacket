@@ -7,6 +7,7 @@ import android.graphics.Path
 import android.graphics.Rect
 import android.os.Handler
 import android.os.Looper
+import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
@@ -61,11 +62,20 @@ class RedPacketAccessibilityService : AccessibilityService() {
             findNode(r) { isClaimedCard(it) }?.let { markTried(fingerprint(it)) }
         }
 
-        // 不再要求必须有通知：停在飞书界面时直接扫未领取红包卡片
+        // 必须有新红包通知才行动；避免刚建的空群/含「红包」字样的普通文本被乱点
+        if (!RPState.isArmed(8000)) {
+            if (state != State.IDLE) {
+                RPLog.d(this, "无新红包通知，复位（不扫描普通界面）")
+                reset()
+            }
+            return
+        }
+
         when (state) {
             State.IDLE -> {
                 val hit = roots.firstNotNullOfOrNull { r ->
                     findNode(r) { isRedPacketBubble(it) && !alreadyTried(it) }?.let { clickableParent(it) }
+                        ?.takeIf { isCardShape(it) }
                 }
                 if (hit != null) {
                     val fp = fingerprint(hit)
@@ -180,13 +190,38 @@ class RedPacketAccessibilityService : AccessibilityService() {
         val r = Rect(); n.getBoundsInScreen(r); return r
     }
 
-    /** 未领取红包气泡特征 */
-    private val BUBBLE_HIT = Regex("红包|拼手气|恭喜发财|步步高升|大吉大利")
-    private val BUBBLE_EXCLUDE = Regex("已领完|已领取|领取了|手慢了|已过期|统计|记录|看看大家的手气|来自[:：]")
+    /** 未领取红包气泡：必须是红包卡片文案，排除菜单/规则/功能词与已领状态 */
+    private val BUBBLE_HIT = Regex("拼手气红包|普通红包|恭喜发财|步步高升|大吉大利|领红包|拆红包|红包已到账|红包")
+    private val BUBBLE_EXCLUDE = Regex(
+        "已领完|已领取|领取了|手慢了|已过期|统计|记录|看看大家的手气|来自[:：]|" +
+                "发红包|红包规则|红包设置|红包封面|红包记录|群红包|红包助手|" +
+                "设置|消息|聊天|搜索|新建|创建|加号|更多|菜单|群聊|会话|通知|" +
+                "恭喜发财，步步高升的红包已|你发出|我发出|自己发出"
+    )
 
     private fun isRedPacketBubble(n: AccessibilityNodeInfo): Boolean {
-        val t = textOf(n)
+        val t = textOf(n).trim()
         return BUBBLE_HIT.containsMatchIn(t) && !BUBBLE_EXCLUDE.containsMatchIn(t)
+    }
+
+    /** 红包卡片外形：占屏宽 55% 以上、高度 80~300px 的横向卡片，排除小按钮/单行文本 */
+    private fun isCardShape(n: AccessibilityNodeInfo): Boolean {
+        val r = boundsOf(n)
+        val p = displaySize()
+        return r.width() >= p.x * 0.55f && r.height() in 80..300
+    }
+
+    /** 屏幕尺寸（兼容刘海屏/全面屏） */
+    private fun displaySize(): android.graphics.Point {
+        val p = android.graphics.Point()
+        val wm = getSystemService(WINDOW_SERVICE) as? WindowManager
+        @Suppress("DEPRECATION")
+        wm?.defaultDisplay?.getSize(p)
+        if (p.x <= 0 || p.y <= 0) {
+            val m = resources.displayMetrics
+            p.x = m.widthPixels; p.y = m.heightPixels
+        }
+        return p
     }
 
     /** 已领完的卡片：记录指纹防止将来被误判为新包 */
