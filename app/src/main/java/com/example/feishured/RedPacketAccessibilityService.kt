@@ -46,8 +46,20 @@ class RedPacketAccessibilityService : AccessibilityService() {
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent) {
-        if (System.currentTimeMillis() - lastActionAt < 500) return
         if (event.packageName?.toString() != "com.ss.android.lark") return
+
+        // 消息到达即抢：通知事件里直接看文本，命中红包立刻武装 + 拉起会话，不等卡片渲染
+        if (event.eventType == AccessibilityEvent.TYPE_NOTIFICATION_STATE_CHANGED) {
+            val txt = event.text?.joinToString(" ") ?: ""
+            if (txt.contains("红包") || txt.contains("拼手气")) {
+                RPLog.d(this, "[通知事件] 消息到达: $txt")
+                RPState.arm(txt)
+                if (state == State.IDLE) startPolling()
+            }
+            return
+        }
+
+        if (System.currentTimeMillis() - lastActionAt < 500) return
 
         val roots = allRoots()
         if (roots.isEmpty()) return
@@ -76,6 +88,7 @@ class RedPacketAccessibilityService : AccessibilityService() {
                         state = State.CHAT_OPENED
                         lastActionAt = System.currentTimeMillis()
                         scheduleReset(6000)
+                        startPolling()
                     }
                 }
             }
@@ -387,8 +400,74 @@ class RedPacketAccessibilityService : AccessibilityService() {
         handler.postDelayed(task, delay)
     }
 
+    /** 消息到达后不等下一次无障碍事件：每 120ms 主动扫一次，最多 2 秒 */
+    private var polling = false
+    private fun startPolling() {
+        if (polling) return
+        polling = true
+        var ticks = 0
+        val tick = object : Runnable {
+            override fun run() {
+                if (!polling || ticks++ > 16 || state == State.IDLE) {
+                    polling = false
+                    return
+                }
+                val roots = allRoots()
+                if (roots.isNotEmpty()) {
+                    when (state) {
+                        State.IDLE -> {
+                            val hit = roots.firstNotNullOfOrNull { r ->
+                                findNode(r) { isRedPacketBubble(it) && !alreadyTried(it) && !subtreeClaimed(it) }
+                                    ?.let { clickableParent(it) }
+                                    ?.takeIf { !subtreeClaimed(it) && !alreadyTried(it) }
+                            }
+                            if (hit != null) {
+                                RPLog.d(this@RedPacketAccessibilityService, "[轮询] 命中红包气泡: ${textOf(hit)}")
+                                markTried(fingerprint(hit))
+                                if (click(hit)) {
+                                    state = State.CHAT_OPENED
+                                    lastActionAt = System.currentTimeMillis()
+                                    scheduleReset(6000)
+                                }
+                            }
+                        }
+                        State.CHAT_OPENED -> {
+                            val btn = roots.firstNotNullOfOrNull { r -> findNode(r) { isClaimButton(it) } }
+                            if (btn != null) {
+                                RPLog.d(this@RedPacketAccessibilityService, "[轮询] 点「開」: ${textOf(btn)}")
+                                if (click(btn)) {
+                                    state = State.PACKET_OPENED
+                                    lastActionAt = System.currentTimeMillis()
+                                    scheduleReset(4000)
+                                    polling = false
+                                    return
+                                }
+                            } else if (!roots.any { subtreeClaimed(it) }) {
+                                val big = roots.firstNotNullOfOrNull { r -> findLargestClickable(r) }
+                                if (big != null) {
+                                    RPLog.d(this@RedPacketAccessibilityService, "[轮询] 点弹窗自绘区域: ${boundsOf(big)}")
+                                    if (click(big)) {
+                                        state = State.PACKET_OPENED
+                                        lastActionAt = System.currentTimeMillis()
+                                        scheduleReset(4000)
+                                        polling = false
+                                        return
+                                    }
+                                }
+                            }
+                        }
+                        else -> {}
+                    }
+                }
+                handler.postDelayed(this, 120)
+            }
+        }
+        handler.post(tick)
+    }
+
     private fun reset() {
         state = State.IDLE
+        polling = false
         resetTask?.let { handler.removeCallbacks(it) }
     }
 
