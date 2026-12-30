@@ -17,12 +17,13 @@ class RedPacketAccessibilityService : AccessibilityService() {
     private val handler = Handler(Looper.getMainLooper())
     private var state = State.IDLE
     private var lastActionAt = 0L
+    private var lastDumpAt = 0L
     private var resetTask: Runnable? = null
 
     private enum class State { IDLE, CHAT_OPENED, PACKET_OPENED }
 
     override fun onServiceConnected() {
-        serviceInfo = AccessibilityServiceInfo().apply {
+        info = AccessibilityServiceInfo().apply {
             eventTypes = AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED or
                     AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED or
                     AccessibilityEvent.TYPE_NOTIFICATION_STATE_CHANGED
@@ -41,10 +42,16 @@ class RedPacketAccessibilityService : AccessibilityService() {
         val root = rootInActiveWindow ?: return
         if (event.packageName?.toString() != "com.ss.android.lark") return
 
+        // 调试：每 5 秒打一次当前界面里的可点击文本，便于核对红包卡片真实文案
+        if (System.currentTimeMillis() - lastDumpAt > 5000) {
+            lastDumpAt = System.currentTimeMillis()
+            dumpClickable(root)
+        }
+
         when (state) {
             State.IDLE -> {
-                // 会话里出现「红包」气泡 → 点它
-                val pkt = findNode(root) { isRedPacketBubble(it) }
+                // 会话里出现红包气泡/恭喜发财等祝福语卡片 → 找到可点击父节点点它
+                val pkt = findNode(root) { isRedPacketBubble(it) }?.let { clickableParent(it) }
                 if (pkt != null) {
                     RPLog.d(this, "发现红包气泡: ${textOf(pkt)}")
                     if (click(pkt)) {
@@ -82,20 +89,20 @@ class RedPacketAccessibilityService : AccessibilityService() {
     /** 递归查找满足条件的节点 */
     private fun findNode(
         node: AccessibilityNodeInfo?,
-        depth: Int = 0,
-        predicate: (AccessibilityNodeInfo) -> Boolean
+        predicate: (AccessibilityNodeInfo) -> Boolean,
+        depth: Int = 0
     ): AccessibilityNodeInfo? {
         if (node == null || depth > 25) return null
         if (predicate(node) && node.isEnabled) return node
         for (i in 0 until node.childCount) {
-            findNode(node.getChild(i), depth + 1, predicate)?.let { return it }
+            findNode(node.getChild(i), predicate, depth + 1)?.let { return it }
         }
         return null
     }
 
     private fun hasText(node: AccessibilityNodeInfo?, regex: String): Boolean {
         val r = Regex(regex)
-        return findNode(node, predicate = { r.containsMatchIn(textOf(it)) }) != null
+        return findNode(node, { r.containsMatchIn(textOf(it)) }) != null
     }
 
     private fun textOf(n: AccessibilityNodeInfo): String {
@@ -103,11 +110,37 @@ class RedPacketAccessibilityService : AccessibilityService() {
             .filterNotNull().joinToString(" ")
     }
 
-    /** 红包气泡特征：文本含「红包」但同时排除已领取提示 */
+    /** 红包气泡特征：含「红包」或常见拼手气祝福语，排除已领取/自己发出 */
+    private val BUBBLE_HIT = Regex("红包|拼手气|恭喜发财|步步高升|大吉大利|恭喜发财，步步高升")
+    private val BUBBLE_EXCLUDE = Regex("已领取|领取了|已领完|你发|我发|发出|统计|记录|领取红包")
+
     private fun isRedPacketBubble(n: AccessibilityNodeInfo): Boolean {
         val t = textOf(n)
-        return n.isClickable && t.contains("红包") &&
-                !Regex("已领取|领取了|已领完|发出|你发|统计|记录").containsMatchIn(t)
+        return BUBBLE_HIT.containsMatchIn(t) && !BUBBLE_EXCLUDE.containsMatchIn(t)
+    }
+
+    /** 从匹配节点向上找最近的可点击父容器 */
+    private fun clickableParent(n: AccessibilityNodeInfo?): AccessibilityNodeInfo? {
+        var cur = n
+        repeat(6) {
+            if (cur == null) return null
+            if (cur.isClickable && cur.isEnabled) return cur
+            cur = cur.parent
+        }
+        return null
+    }
+
+    /** 调试输出当前界面可点击文本 */
+    private fun dumpClickable(root: AccessibilityNodeInfo) {
+        val items = ArrayList<String>()
+        fun walk(n: AccessibilityNodeInfo?, d: Int = 0) {
+            if (n == null || d > 18 || items.size >= 40) return
+            val t = textOf(n).trim()
+            if (t.isNotEmpty() && n.isClickable) items.add(t.take(60))
+            for (i in 0 until n.childCount) walk(n.getChild(i), d + 1)
+        }
+        walk(root)
+        if (items.isNotEmpty()) RPLog.d(this, "[UI] ${items.joinToString(" / ")}")
     }
 
     /** 领取按钮特征 */
