@@ -22,7 +22,7 @@ class RedPacketAccessibilityService : AccessibilityService() {
     private enum class State { IDLE, CHAT_OPENED, PACKET_OPENED }
 
     override fun onServiceConnected() {
-        info = AccessibilityServiceInfo().apply {
+        serviceInfo = AccessibilityServiceInfo().apply {
             eventTypes = AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED or
                     AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED or
                     AccessibilityEvent.TYPE_NOTIFICATION_STATE_CHANGED
@@ -82,13 +82,13 @@ class RedPacketAccessibilityService : AccessibilityService() {
     /** 递归查找满足条件的节点 */
     private fun findNode(
         node: AccessibilityNodeInfo?,
-        predicate: (AccessibilityNodeInfo) -> Boolean,
-        depth: Int = 0
+        depth: Int = 0,
+        predicate: (AccessibilityNodeInfo) -> Boolean
     ): AccessibilityNodeInfo? {
         if (node == null || depth > 25) return null
         if (predicate(node) && node.isEnabled) return node
         for (i in 0 until node.childCount) {
-            findNode(node.getChild(i), predicate, depth + 1)?.let { return it }
+            findNode(node.getChild(i), depth + 1, predicate)?.let { return it }
         }
         return null
     }
