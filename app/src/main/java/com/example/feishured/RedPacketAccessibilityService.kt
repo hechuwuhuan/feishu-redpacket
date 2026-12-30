@@ -8,6 +8,7 @@ import android.graphics.Point
 import android.graphics.Rect
 import android.os.Handler
 import android.os.Looper
+import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 
@@ -170,8 +171,9 @@ class RedPacketAccessibilityService : AccessibilityService() {
     /** 屏幕尺寸（兼容刘海屏/全面屏） */
     private fun displaySize(): Point {
         val p = Point()
+        val wm = getSystemService(WINDOW_SERVICE) as? WindowManager
         @Suppress("DEPRECATION")
-        windowManager.defaultDisplay.getSize(p)
+        wm?.defaultDisplay?.getSize(p)
         if (p.x <= 0 || p.y <= 0) {
             val m = resources.displayMetrics
             p.x = m.widthPixels
