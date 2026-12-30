@@ -2,10 +2,13 @@ package com.example.feishured
 
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.AccessibilityServiceInfo
+import android.graphics.Path
+import android.graphics.Rect
 import android.os.Handler
 import android.os.Looper
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import android.view.accessibility.GestureDescription
 
 /**
  * 飞书红包自动领取：
@@ -31,6 +34,7 @@ class RedPacketAccessibilityService : AccessibilityService() {
             flags = AccessibilityServiceInfo.FLAG_INCLUDE_NOT_IMPORTANT_VIEWS or
                     AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS
             packageNames = arrayOf("com.ss.android.lark", "com.lark.desktop")
+            canPerformGestures = true
             notificationTimeout = 80
         }
         RPLog.d(this, "无障碍服务已启动")
@@ -143,16 +147,38 @@ class RedPacketAccessibilityService : AccessibilityService() {
         if (items.isNotEmpty()) RPLog.d(this, "[UI] ${items.joinToString(" / ")}")
     }
 
-    /** 领取按钮特征 */
+    /** 领取按钮特征：文本短且含领取动作 */
     private fun isClaimButton(n: AccessibilityNodeInfo): Boolean {
-        val t = textOf(n)
-        return n.isClickable && Regex("^\\s*(领取|拆红包|拆开|打开|开)\\s*$").containsMatchIn(t)
+        val t = textOf(n).trim()
+        return n.isClickable && t.length <= 12 &&
+                Regex("领取|拆开|拆红包|抢红包|打开红包|^\\s*开\\s*$").containsMatchIn(t)
     }
 
+    /** 模拟真实手指点击节点中心——飞书自绘卡片必须走手势，ACTION_CLICK 常常无效 */
     private fun click(n: AccessibilityNodeInfo): Boolean {
-        return runCatching {
-            n.performAction(AccessibilityNodeInfo.ACTION_CLICK)
-        }.getOrDefault(false)
+        val r = Rect()
+        if (n.getBoundsInScreen(r) && r.width() > 0 && r.height() > 0) {
+            val cx = r.centerX().toFloat()
+            val cy = r.centerY().toFloat()
+            val path = Path().apply { moveTo(cx, cy) }
+            val gesture = GestureDescription.Builder()
+                .addStroke(GestureDescription.StrokeDescription(path, 0, 90))
+                .build()
+            val ok = dispatchGesture(gesture, object : GestureResultCallback() {
+                override fun onCompleted(g: GestureDescription?) {
+                    RPLog.d(this@RedPacketAccessibilityService, "手势点击完成 ($cx,$cy)")
+                }
+                override fun onCancelled(g: GestureDescription?) {
+                    RPLog.d(this@RedPacketAccessibilityService, "手势点击被取消 ($cx,$cy)")
+                }
+            }, handler)
+            if (ok) {
+                RPLog.d(this, "已发送手势点击 ($cx,$cy) bounds=$r")
+                return true
+            }
+            RPLog.d(this, "手势失败，回退 ACTION_CLICK")
+        }
+        return runCatching { n.performAction(AccessibilityNodeInfo.ACTION_CLICK) }.getOrDefault(false)
     }
 
     private fun scheduleReset(delay: Long) {
