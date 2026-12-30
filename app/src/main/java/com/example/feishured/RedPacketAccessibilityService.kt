@@ -112,7 +112,7 @@ class RedPacketAccessibilityService : AccessibilityService() {
 
     /** 红包气泡特征：含「红包」或常见拼手气祝福语，排除已领取/自己发出 */
     private val BUBBLE_HIT = Regex("红包|拼手气|恭喜发财|步步高升|大吉大利|恭喜发财，步步高升")
-    private val BUBBLE_EXCLUDE = Regex("已领取|领取了|已领完|你发|我发|发出|统计|记录|领取红包")
+    private val BUBBLE_EXCLUDE = Regex("已领完|已领取|领取了|手慢了|已过期|你发|我发|统计|记录")
 
     private fun isRedPacketBubble(n: AccessibilityNodeInfo): Boolean {
         val t = textOf(n)
