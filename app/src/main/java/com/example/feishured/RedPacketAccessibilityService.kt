@@ -184,7 +184,7 @@ class RedPacketAccessibilityService : AccessibilityService() {
 
     /** 未领取红包气泡特征 */
     private val BUBBLE_HIT = Regex("红包|拼手气|恭喜发财|步步高升|大吉大利")
-    private val BUBBLE_EXCLUDE = Regex("已领完|已领取|领取了|手慢了|已过期|你发|我发|统计|记录|看看大家的手气|来自[:：]")
+    private val BUBBLE_EXCLUDE = Regex("已领完|已领取|领取了|手慢了|已过期|统计|记录|看看大家的手气|来自[:：]")
 
     private fun isRedPacketBubble(n: AccessibilityNodeInfo): Boolean {
         val t = textOf(n)
@@ -240,13 +240,26 @@ class RedPacketAccessibilityService : AccessibilityService() {
         return ok
     }
 
-    /** 优先 ACTION_CLICK（对自绘 View 也常有效），再用坐标手势补刀 */
+    /** shell input tap 兜底：部分飞书自绘 View 屏蔽无障碍手势，但认真实输入事件 */
+    private fun shellTap(x: Int, y: Int): Boolean {
+        return runCatching {
+            val p = Runtime.getRuntime().exec(arrayOf("input", "tap", x.toString(), y.toString()))
+            val code = p.waitFor()
+            RPLog.d(this, "shell input tap ($x,$y) exit=$code")
+            code == 0
+        }.getOrDefault(false)
+    }
+
+    /** 优先 ACTION_CLICK，再手势，最后 shell input tap 三重兜底 */
     private fun click(n: AccessibilityNodeInfo): Boolean {
         val r = boundsOf(n)
         val actionOk = runCatching { n.performAction(AccessibilityNodeInfo.ACTION_CLICK) }.getOrDefault(false)
         RPLog.d(this, "ACTION_CLICK=$actionOk bounds=$r")
         if (r.width() > 0 && r.height() > 0) {
-            tapAt(r.centerX().toFloat(), r.centerY().toFloat())
+            val cx = r.centerX().toFloat()
+            val cy = r.centerY().toFloat()
+            tapAt(cx, cy)
+            handler.postDelayed({ shellTap(cx.toInt(), cy.toInt()) }, 220)
             return true
         }
         return actionOk
